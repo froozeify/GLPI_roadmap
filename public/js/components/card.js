@@ -68,17 +68,34 @@ function getStatusColors(statusValue) {
 }
 
 /**
- * Render sub-issues progress bar
- * @param {Object} subIssues - Sub-issues summary { total, completed }
+ * Render progress bar (project progress or sub-issues)
+ * @param {Object|null} projectProgress - Project progress { total, completed } from linked project
+ * @param {Object|null} subIssues - Sub-issues summary { total, completed }
  * @returns {string} HTML string
  */
-function renderSubIssuesProgress(subIssues) {
-    if (!subIssues || subIssues.total === 0) return "";
+function renderProgress(projectProgress, subIssues) {
+    // Prefer project progress over sub-issues
+    const progress = projectProgress || subIssues;
+    if (!progress || progress.total === 0) return "";
 
-    const { total, completed } = subIssues;
+    const { total, completed } = progress;
     const percentage = Math.round((completed / total) * 100);
+    const isProjectProgress = !!projectProgress;
 
-    // Create segments for the progress bar
+    // Use continuous bar for project progress, segmented for sub-issues
+    if (isProjectProgress || total > 10) {
+        // Continuous progress bar for project progress or many items
+        return `
+        <div class="sub-issues-progress" title="${isProjectProgress ? "Project" : "Sub-issues"}: ${completed}/${total} (${percentage}%)">
+          <div class="sub-issues-bar-continuous">
+            <div class="sub-issues-bar-fill" style="width: ${percentage}%"></div>
+          </div>
+          <span class="sub-issues-count">${completed}/${total}</span>
+        </div>
+      `;
+    }
+
+    // Segmented bar for sub-issues
     const segments = [];
     for (let i = 0; i < total; i++) {
         const isCompleted = i < completed;
@@ -103,7 +120,7 @@ function renderSubIssuesProgress(subIssues) {
 export function renderCard(issue) {
     const labelsHtml = renderLabels(issue.labels);
     const title = highlightText(issue.title, state.filters.text);
-    const subIssuesHtml = renderSubIssuesProgress(issue.subIssues);
+    const progressHtml = renderProgress(issue.projectProgress, issue.subIssues);
 
     // Get project status
     const projectStatus = issue.customFields?.Status?.value;
@@ -143,7 +160,7 @@ export function renderCard(issue) {
       `
               : ""
       }
-      ${subIssuesHtml}
+      ${progressHtml}
       ${labelsHtml ? `<div class="flex flex-wrap gap-1.5 mt-3">${labelsHtml}</div>` : ""}
     </div>
   `;

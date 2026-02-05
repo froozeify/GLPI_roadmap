@@ -23,6 +23,19 @@ Items are associated with categories, such as:
 
 You can retrieve features associated to this label in [sub views of the technical project](https://github.com/orgs/glpi-project/projects/25/)
 
+### 📊 Linked Projects (Progress Tracking)
+
+Roadmap items can display progress from a linked GitHub Project. To enable this:
+
+1. **Add a "Project URL" field** to the roadmap project (text field)
+2. **Paste the project URL** in that field for any roadmap issue (e.g., `https://github.com/orgs/glpi-project/projects/123`)
+
+The progress bar will show:
+- **Total**: All items except those in "Backlog" status or draft items
+- **Completed**: Items with "Done" status
+
+> If no project is linked, the roadmap falls back to displaying sub-issues progress.
+
 ## Proposing a new feature
 
 - Consider only new features, bug reports should be opened on [glpi-project/glpi issues](https://github.com/glpi-project/glpi/issues) and support requests are only managed through [GLPI-Network subscriptions](https://www.glpi-project.org/en/pricing/).

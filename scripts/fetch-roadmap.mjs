@@ -28,6 +28,10 @@ if (!PROJECT_URL) {
     process.exit(1);
 }
 
+// Status values to exclude from project progress calculation
+// Items with these statuses are not counted in the progress
+const EXCLUDED_STATUSES = ["Backlog"];
+
 // Parse project URL to extract org and project number
 // Format: https://github.com/orgs/{org}/projects/{number}
 function parseProjectUrl(url) {
@@ -134,6 +138,126 @@ const QUERY = `
     }
   }
 `;
+
+// GraphQL query to fetch items from a linked project (via Project URL custom field)
+const LINKED_PROJECT_QUERY = `
+  query($org: String!, $projectNumber: Int!, $cursor: String) {
+    organization(login: $org) {
+      projectV2(number: $projectNumber) {
+        items(first: 100, after: $cursor) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            type
+            fieldValues(first: 10) {
+              nodes {
+                ... on ProjectV2ItemFieldSingleSelectValue {
+                  field {
+                    ... on ProjectV2SingleSelectField {
+                      name
+                    }
+                  }
+                  name
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * Fetch progress from a linked project URL
+ * @param {string} projectUrl - Full GitHub project URL (e.g., https://github.com/orgs/glpi-project/projects/123)
+ * @returns {Object|null} Progress object with total, completed, and active counts, or null if failed
+ */
+async function fetchProjectProgress(projectUrl) {
+    try {
+        const { org: linkedOrg, projectNumber: linkedProjectNumber } =
+            parseProjectUrl(projectUrl);
+        console.log(
+            `  Fetching linked project #${linkedProjectNumber} from ${linkedOrg}...`,
+        );
+
+        const allItems = [];
+        let cursor = null;
+
+        do {
+            const response = await graphqlWithAuth(LINKED_PROJECT_QUERY, {
+                org: linkedOrg,
+                projectNumber: linkedProjectNumber,
+                cursor,
+            });
+
+            const project = response.organization.projectV2;
+            if (!project) {
+                console.log(`  Warning: Could not access project ${projectUrl}`);
+                return null;
+            }
+
+            allItems.push(...project.items.nodes);
+            cursor = project.items.pageInfo.hasNextPage
+                ? project.items.pageInfo.endCursor
+                : null;
+        } while (cursor);
+
+        // Filter out draft items (type === "DRAFT_ISSUE") and items with excluded statuses
+        const activeItems = allItems.filter((item) => {
+            // Exclude draft items
+            if (item.type === "DRAFT_ISSUE") {
+                return false;
+            }
+
+            // Get status from field values
+            const statusField = item.fieldValues.nodes.find(
+                (fv) => fv.field?.name === "Status",
+            );
+            const status = statusField?.name;
+
+            // Exclude items with excluded statuses
+            if (status && EXCLUDED_STATUSES.includes(status)) {
+                return false;
+            }
+
+            return true;
+        });
+
+        // Count completed items (those with "Done" status)
+        const completedItems = allItems.filter((item) => {
+            if (item.type === "DRAFT_ISSUE") return false;
+            const statusField = item.fieldValues.nodes.find(
+                (fv) => fv.field?.name === "Status",
+            );
+            return statusField?.name === "Done";
+        });
+
+        // Total = all non-draft, non-backlog items (active + completed)
+        const totalItems = allItems.filter((item) => {
+            if (item.type === "DRAFT_ISSUE") return false;
+            const statusField = item.fieldValues.nodes.find(
+                (fv) => fv.field?.name === "Status",
+            );
+            const status = statusField?.name;
+            return status !== "Backlog";
+        });
+
+        console.log(
+            `  Found ${totalItems.length} total items, ${completedItems.length} completed, ${activeItems.length} active`,
+        );
+
+        return {
+            total: totalItems.length,
+            completed: completedItems.length,
+        };
+    } catch (error) {
+        console.log(`  Warning: Failed to fetch project ${projectUrl}: ${error.message}`);
+        return null;
+    }
+}
 
 async function fetchAllItems() {
     const items = [];
@@ -243,6 +367,39 @@ async function fetchAllItems() {
         console.log(`Fetched ${items.length} items so far...`);
     } while (cursor);
 
+    // Fetch linked project progress for items with "Project URL" field
+    console.log("\nChecking for linked projects...");
+    const itemsWithLinkedProjects = items.filter(
+        (item) => item.customFields["Project URL"]?.value,
+    );
+
+    if (itemsWithLinkedProjects.length > 0) {
+        console.log(
+            `Found ${itemsWithLinkedProjects.length} items with linked projects`,
+        );
+
+        // Fetch project progress for each linked project
+        const progressPromises = itemsWithLinkedProjects.map(async (item) => {
+            const projectUrl = item.customFields["Project URL"].value;
+            console.log(`\nFetching progress for: ${item.title}`);
+            const progress = await fetchProjectProgress(projectUrl);
+            return { itemId: item.id, progress };
+        });
+
+        const progressResults = await Promise.all(progressPromises);
+
+        // Update items with project progress
+        for (const { itemId, progress } of progressResults) {
+            const item = items.find((i) => i.id === itemId);
+            if (item && progress) {
+                // Use project progress instead of sub-issues when available
+                item.projectProgress = progress;
+            }
+        }
+    } else {
+        console.log("No items with linked projects found");
+    }
+
     return { projectInfo, projectFields, items };
 }
 
@@ -277,6 +434,7 @@ function groupByMilestone(items) {
             labels: item.labels,
             description: item.description,
             subIssues: item.subIssues,
+            projectProgress: item.projectProgress || null,
             isPrivate: item.isPrivate,
             customFields: item.customFields,
         });
